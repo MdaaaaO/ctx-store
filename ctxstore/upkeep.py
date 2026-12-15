@@ -1,6 +1,7 @@
 """`migrate` and `maintain`: the store changes its own format and keeps
 itself tidy, without a model's turns."""
 import calendar
+import contextlib
 import difflib
 import time
 
@@ -12,6 +13,11 @@ from .verbs import SIZE_GUARD, _clock
 KEEP_LOG = 20
 SESSION_DAYS = 7
 GIT_DEBOUNCE = 300
+# What makes one doc unrewritable: it does not parse or validate, is behind its
+# schema, is owned by another actor, or holds a secret. Every other code is a
+# fault of the store or its settings (LOCK_TIMEOUT, STORE_READONLY,
+# STORE_NOT_NAMED, PATH_ESCAPE, GENERATED, ...) and still ends the pass.
+SKIPPED = frozenset({"SCHEMA_VIOLATION", "MIGRATION_PENDING", "NOT_OWNER", "SECRET_DETECTED"})
 
 
 # --- migrate ----------------------------------------------------------------
@@ -140,58 +146,99 @@ def _archive_logs(store, rules, config, now, date, report):
     for key in store.keys():
         if len(store.read(key, listed=True)) <= guard:
             continue
-        doc = store.load(key)
-        log = store.types.get(store.type_of(doc) or "", {}).get("log", {})
-        name = log.get("section")
-        if not name or name not in sections.names(doc.body) or name in sections.duplicates(doc.body):
-            continue
-        start, _ = sections.span(doc.body, name)
-        lines = doc.body.split("\n")
-        found = [start + number - 1 for number, _ in sections.entries(sections.lines_of(doc.body, name))]
-        newest_first = log.get("order") == "newest-first"
-        old = found[keep:] if newest_first else found[: max(len(found) - keep, 0)]
-        if not old:
-            continue
-        moved = [lines[index] for index in old]
-        if newest_first:
-            moved.reverse()
-        kept = "\n".join(line for index, line in enumerate(lines) if index not in set(old))
-        head = doc.text[: len(doc.text) - len(doc.body)]
         target = store.key(pattern.format(slug=key.rsplit("/", 1)[-1], key=key))
-        archive_type = store.type_of(store.load(target)) if store.has(target) else None
-        archive_log = store.types.get(archive_type or "log", {}).get("log")
-        section = "Log" if archive_log is None else archive_log.get("section")
-        archive_newest = archive_log is not None and archive_log.get("order") == "newest-first"
-        type_name = archive_type or "log"
-        extra, missing = ({}, None) if store.has(target) else _archive_defaults(store, type_name, doc, date)
-        if missing:
-            report.append(f"archive: {target} — cannot create, {missing} required")
+        try:
+            with _about(key):
+                moved = _rotation(store, key, target, keep, date, report)
+                if moved is None:
+                    continue
+                extend, source, count = moved
+                with store.locked():
+                    owner = _owner(store, key, config)
+                    # The source is known to take its write before the archive gets
+                    # the entries: a refusal here leaves both docs as they were.
+                    refusal = store.refusal("maintain", key, lambda current: source, owner)
+                    if refusal:
+                        raise refusal
+                    with _about(target):
+                        store.apply("maintain", target, extend, now, config.actor)
+                    store.apply("maintain", key, lambda current: source, now, owner)
+        except CtxError as failure:
+            _skip(failure, report)
             continue
+        report.append(f"archived: {count} log entries of {key} → {target}")
 
-        def extend(current, moved=moved, key=key, section=section, archive_newest=archive_newest,
-                   type_name=type_name, extra=extra):
-            if current is None:
-                title = f"# Log of {key}\n"
-                head_fields = "".join(f"{field}: {value}\n" for field, value in extra.items())
-                current = (f"---\ntitle: Log of {key}\ntype: {type_name}\n{head_fields}updated: {date}\n---\n\n"
-                           + (title + "\n## " + section + "\n" if section else title))
-                if store.stamp(type_name):
-                    current = frontmatter.set_field(current, "schema_version", store.stamp(type_name))
-            body = frontmatter.split(current)[1]
-            for line in moved:
-                if section and archive_newest:
-                    body = sections.prepend_line(body, section, line)
-                elif section:
-                    body = sections.append_line(body, section, line)
-                elif archive_newest:
-                    body = sections.body_prepend_line(body, line)
-                else:
-                    body = sections.body_append_line(body, line)
-            return current[: len(current) - len(frontmatter.split(current)[1])] + body
-        with store.locked():
-            store.apply("maintain", target, extend, now, config.actor)
-            store.apply("maintain", key, lambda current, text=head + kept: text, now, _owner(store, key, config))
-        report.append(f"archived: {len(moved)} log entries of {key} → {target}")
+
+@contextlib.contextmanager
+def _about(doc):
+    """Tag a refusal with the doc it is about; the innermost tag wins."""
+    try:
+        yield
+    except CtxError as failure:
+        if not hasattr(failure, "doc"):
+            failure.doc = doc
+        raise
+
+
+def _skip(failure, report):
+    """Report a refusal that is one doc's fault and go on; any other ends the pass."""
+    if failure.code not in SKIPPED:
+        raise failure
+    report.append(f"skipped: {failure.doc} — {failure.line()}")
+
+
+def _rotation(store, key, target, keep, date, report):
+    """(the archive's change, the source's new text, entries moved) for a doc over
+    the guard, or None when it has nothing to rotate. Reads only."""
+    doc = store.load(key)
+    log = store.types.get(store.type_of(doc) or "", {}).get("log", {})
+    name = log.get("section")
+    if not name or name not in sections.names(doc.body) or name in sections.duplicates(doc.body):
+        return None
+    start, _ = sections.span(doc.body, name)
+    lines = doc.body.split("\n")
+    found = [start + number - 1 for number, _ in sections.entries(sections.lines_of(doc.body, name))]
+    newest_first = log.get("order") == "newest-first"
+    old = found[keep:] if newest_first else found[: max(len(found) - keep, 0)]
+    if not old:
+        return None
+    moved = [lines[index] for index in old]
+    if newest_first:
+        moved.reverse()
+    kept = "\n".join(line for index, line in enumerate(lines) if index not in set(old))
+    head = doc.text[: len(doc.text) - len(doc.body)]
+    with _about(target):
+        archive_type = store.type_of(store.load(target)) if store.has(target) else None
+    archive_log = store.types.get(archive_type or "log", {}).get("log")
+    section = "Log" if archive_log is None else archive_log.get("section")
+    archive_newest = archive_log is not None and archive_log.get("order") == "newest-first"
+    type_name = archive_type or "log"
+    extra, missing = ({}, None) if store.has(target) else _archive_defaults(store, type_name, doc, date)
+    if missing:
+        report.append(f"archive: {target} — cannot create, {missing} required")
+        return None
+
+    def extend(current, moved=moved, key=key, section=section, archive_newest=archive_newest,
+               type_name=type_name, extra=extra):
+        if current is None:
+            title = f"# Log of {key}\n"
+            head_fields = "".join(f"{field}: {value}\n" for field, value in extra.items())
+            current = (f"---\ntitle: Log of {key}\ntype: {type_name}\n{head_fields}updated: {date}\n---\n\n"
+                       + (title + "\n## " + section + "\n" if section else title))
+            if store.stamp(type_name):
+                current = frontmatter.set_field(current, "schema_version", store.stamp(type_name))
+        body = frontmatter.split(current)[1]
+        for line in moved:
+            if section and archive_newest:
+                body = sections.prepend_line(body, section, line)
+            elif section:
+                body = sections.append_line(body, section, line)
+            elif archive_newest:
+                body = sections.body_prepend_line(body, line)
+            else:
+                body = sections.body_append_line(body, line)
+        return current[: len(current) - len(frontmatter.split(current)[1])] + body
+    return extend, head + kept, len(moved)
 
 
 def _sweep_sessions(store, rules, config, now, report):
@@ -213,7 +260,15 @@ def _sweep_sessions(store, rules, config, now, report):
             continue
         actor, config.actor = config.actor, name
         try:
+            # The session doc must take its removal before its copy is written.
+            refusal = store.refusal("maintain", doc.key, lambda current: None, name)
+            if refusal:
+                raise refusal
             writes.rename(store, {"doc": doc.key, "to": target, "now": now}, verb="maintain")
+        except CtxError as failure:
+            failure.doc = doc.key
+            _skip(failure, report)
+            continue
         finally:
             config.actor = actor
         with store.locked():

@@ -2,7 +2,9 @@
 import json
 import os
 import shutil
+import stat
 import subprocess
+import unittest
 
 from tests.harness import golden
 from tests.test_store import EPIC, NOW, StoreCase
@@ -493,6 +495,154 @@ class ArchiveDocValidates(UpkeepCase):
                          "archived: 20 log entries of epics/sample-rollout → archive/sample-rollout-log\n")
         self.assertIn("priority: normal\n", self.text("archive/sample-rollout-log"))
         self.assertEqual(self.run_ctx("validate")[0], 0)
+
+
+class SkipsABadDoc(UpkeepCase):
+    """A doc `maintain` cannot rewrite is skipped and named; the pass goes on and
+    nothing is written to its archive (#115)."""
+    BAD = "epics/aaa-bad"
+    ARCHIVE = "archive/aaa-bad-log"
+    GOOD_LINE = "archived: 20 log entries of epics/sample-rollout → archive/sample-rollout-log"
+
+    def setUp(self):
+        super().setUp()
+        self.schema("epic", {**self.rules("epic"), "version": 1, "migrations": [{"to": 1}]})
+        self.big_log()
+        self.put(EPIC, self.text(EPIC).replace("type: epic\n", "type: epic\nschema_version: epic.v1\n"))
+        self.valid = self.text(EPIC).replace("title: ", "title: Bad ", 1)
+
+    def rules(self, name):
+        with open(os.path.join(self.store, ".ctx", "types", name + ".json")) as handle:
+            return json.load(handle)
+
+    def break_doc(self, how):
+        text = self.valid
+        if how == "no frontmatter":
+            return text.split("\n---\n", 1)[1], "SCHEMA_VIOLATION frontmatter: schema violation"
+        if how == "bad enum value":
+            return text.replace("status: active", "status: sleeping"), "SCHEMA_VIOLATION status: schema violation"
+        return (text.replace("schema_version: epic.v1\n", ""),
+                f"MIGRATION_PENDING {self.BAD}: doc is behind its type's schema version")
+
+    def test_a_bad_doc_before_a_good_one_is_skipped_and_leaves_no_archive(self):
+        for how in ("no frontmatter", "bad enum value", "behind its schema version"):
+            with self.subTest(how=how):
+                broken, reason = self.break_doc(how)
+                self.put(self.BAD, broken)
+                skipped = f"skipped: {self.BAD} — {reason}"
+                rows = len([row for row in self.audit() if row["doc"] in (self.BAD, self.ARCHIVE)])
+                for run in (1, 2):
+                    code, out, err = self.run_ctx("maintain")
+                    self.assertEqual((code, err), (0, ""), run)
+                    self.assertEqual(out.split("\n")[0], skipped, run)
+                    self.assertFalse(os.path.exists(self.path(self.ARCHIVE)), run)
+                    self.assertEqual(self.text(self.BAD), broken, run)
+                    self.assertEqual(len([row for row in self.audit() if row["doc"] in (self.BAD, self.ARCHIVE)]), rows, run)
+                    if run == 1:
+                        self.assertEqual(out, skipped + "\n" + self.GOOD_LINE + "\n")
+                    else:
+                        self.assertEqual(out, skipped + "\n")  # only skips: no "ok: nothing to do" beside it
+                self.assertEqual(self.run_ctx("validate")[0], 3)  # the doc stays invalid until repaired
+                self.put(self.BAD, self.valid)
+                self.assertEqual(self.run_ctx("maintain")[1],
+                                 "archived: 20 log entries of epics/aaa-bad → archive/aaa-bad-log\n")
+                for key in (self.BAD, self.ARCHIVE, "archive/sample-rollout-log"):
+                    os.unlink(self.path(key))
+                self.big_log()
+
+    def test_the_skip_is_in_the_json_report(self):
+        self.put(self.BAD, self.break_doc("bad enum value")[0])
+        code, out, err = self.run_ctx("maintain", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["data"]["done"],
+                         [f"skipped: {self.BAD} — SCHEMA_VIOLATION status: schema violation", self.GOOD_LINE])
+
+    def test_a_repaired_doc_rotates_once(self):
+        self.put(self.BAD, self.break_doc("bad enum value")[0])
+        self.assertEqual(self.run_ctx("maintain")[0], 0)
+        self.assertEqual(self.run_ctx("maintain")[0], 0)
+        self.put(self.BAD, self.valid)
+        self.assertEqual(self.run_ctx("maintain"),
+                         (0, "archived: 20 log entries of epics/aaa-bad → archive/aaa-bad-log\n", ""))
+        archived = [line for line in self.text(self.ARCHIVE).split("\n") if line.startswith("- 2026-01-")]
+        kept = [line for line in self.text(self.BAD).split("\n") if line.startswith("- 2026-01-")]
+        self.assertEqual((len(archived), len(kept)), (20, 20))
+        self.assertEqual(sorted(archived + kept), sorted(set(archived + kept)))  # no entry twice, none lost
+        self.assertEqual(len(set(archived + kept)), 40)
+        self.assertEqual(self.run_ctx("maintain"), (0, "ok: nothing to do\n", ""))
+        self.assertEqual(self.run_ctx("validate", "--changed", "--adopt")[0], 0)
+
+    def test_an_invalid_archive_doc_is_named_and_the_source_is_left_whole(self):
+        self.schema("log", {"frontmatter": {"status": {"enum": ["open", "closed"]}}, "log": {}})
+        self.put("archive/sample-rollout-log",
+                 "---\ntitle: Log of epics/sample-rollout\ntype: log\nstatus: sleeping\nupdated: 2026-01-01\n---\n\n"
+                 "# Log of epics/sample-rollout\n\n- 2026-01-01 — prior entry.\n")
+        source, archive, rows = self.text(EPIC), self.text("archive/sample-rollout-log"), len(self.audit())
+        line = "skipped: archive/sample-rollout-log — SCHEMA_VIOLATION status: schema violation\n"
+        for _ in range(2):
+            self.assertEqual(self.run_ctx("maintain"), (0, line, ""))
+            self.assertEqual(self.text(EPIC), source)
+            self.assertEqual(self.text("archive/sample-rollout-log"), archive)
+            self.assertEqual(len(self.audit()), rows)
+
+    def test_an_archive_doc_that_does_not_parse_is_named(self):
+        self.put("archive/sample-rollout-log", "no frontmatter here\n")
+        source = self.text(EPIC)
+        self.assertEqual(self.run_ctx("maintain"),
+                         (0, "skipped: archive/sample-rollout-log — SCHEMA_VIOLATION frontmatter: schema violation\n", ""))
+        self.assertEqual(self.text(EPIC), source)
+
+    def test_a_lock_timeout_still_ends_the_pass(self):
+        self.put(self.BAD, self.break_doc("bad enum value")[0])
+        held = os.path.join(self.store, ".lock", "store.d")
+        os.makedirs(held)
+        with open(os.path.join(held, "owner"), "w") as handle:
+            handle.write(f"{os.getpid()}\n")
+        result = self.run_ctx("maintain", CTX_LOCK_MODE="mkdir", CTX_LOCK_TIMEOUT="0.3")
+        self.fails(result, 4, "LOCK_TIMEOUT store: lock timeout")
+        self.assertFalse(os.path.exists(self.path(self.ARCHIVE)))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores modes")
+    def test_a_read_only_store_still_ends_the_pass(self):
+        self.put(self.BAD, self.break_doc("bad enum value")[0])
+        os.chmod(self.store, stat.S_IRUSR | stat.S_IXUSR)
+        try:
+            result = self.run_ctx("maintain")
+        finally:
+            os.chmod(self.store, stat.S_IRWXU)
+        self.fails(result, 5, f"STORE_READONLY {self.store}: store is read-only or unwritable")
+
+    def test_a_bad_archive_setting_still_ends_the_pass(self):
+        self.settings(maintain={"archive": "../outside/{slug}"})
+        code, out, err = self.run_ctx("maintain")
+        self.assertEqual((code, out), (3, ""))
+        self.assertTrue(err.startswith("PATH_ESCAPE"), err)
+
+
+class SkipsABadSession(UpkeepCase):
+    def session_rules(self, name):
+        with open(os.path.join(self.store, ".ctx", "types", name + ".json")) as handle:
+            return json.load(handle)
+
+    def test_one_bad_session_doc_does_not_stop_the_sweep(self):
+        from tests.harness import ctx
+        rules = self.session_rules("session")
+        rules["frontmatter"]["level"] = {"enum": ["high"]}
+        self.schema("session", rules)
+        head = "---\nsession: {0}\nstatus: ended\nlevel: {1}\nheartbeat: 2026-01-01T00:00:00Z\n---\n\n# {0}\n"
+        self.put("sessions/aaa-bad", head.format("aaa-bad", "low"))
+        self.put("sessions/zzz-good", head.format("zzz-good", "high"))
+        before = self.text("sessions/aaa-bad")
+        line = "skipped: sessions/aaa-bad — SCHEMA_VIOLATION level: schema violation"
+        for run in (1, 2):
+            code, out, err = ctx("--now", "2026-02-01T00:00:00Z", "maintain", env=self.env)
+            self.assertEqual((code, err), (0, ""), run)
+            self.assertEqual(out.split("\n")[:-1],
+                             [line] + (["swept: sessions/gamma-old → sessions/archive/gamma-old",
+                                       "swept: sessions/zzz-good → sessions/archive/zzz-good"] if run == 1 else []))
+            self.assertEqual(self.text("sessions/aaa-bad"), before)
+            self.assertFalse(os.path.exists(self.path("sessions/archive/aaa-bad")))
+            self.assertTrue(os.path.exists(self.path("sessions/archive/zzz-good")))
 
 
 class Git(UpkeepCase):

@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file. Generated b
 [conventional-release](https://github.com/MdaaaaO/conventional-release) from
 [Conventional Commits](https://www.conventionalcommits.org).
 
+## 0.8.1 (2026-12-15)
+
+
+### Bug Fixes
+
+* **core:** maintain skips a doc it cannot rewrite (#115) ([#116](https://github.com/MdaaaaO/ctx-store/issues/116)) ([f9393f3](https://github.com/MdaaaaO/ctx-store/commit/f9393f3d923176390bd1b628520e3177fbe09f22))
+
+
+### CI
+
+* **deps:** bump actions/download-artifact from 8.0.1 to 8.0.2 ([#83](https://github.com/MdaaaaO/ctx-store/issues/83)) ([a37da14](https://github.com/MdaaaaO/ctx-store/commit/a37da149d9597de1dcc4277bcd1abcdd77c26845))
+* **auto-merge:** merge release and dependabot PRs on green CI ([#96](https://github.com/MdaaaaO/ctx-store/issues/96)) ([649c226](https://github.com/MdaaaaO/ctx-store/commit/649c22626cc61ef889813726487f960b426d4574))
+* **deps:** bump astral-sh/setup-uv from 10.2.0 to 10.3.0 ([#98](https://github.com/MdaaaaO/ctx-store/issues/98)) ([7bea32b](https://github.com/MdaaaaO/ctx-store/commit/7bea32b988579905c3ea504a2d196bb619f13039))
+* **deps:** bump anthropics/claude-code-action from 1.0.235 to 1.0.251 ([#97](https://github.com/MdaaaaO/ctx-store/issues/97)) ([8e4c899](https://github.com/MdaaaaO/ctx-store/commit/8e4c899532879e09d65b0bbfe6452f55a495b965))
+* **auto-merge:** retry the merge when main moved under it ([#100](https://github.com/MdaaaaO/ctx-store/issues/100)) ([ce99210](https://github.com/MdaaaaO/ctx-store/commit/ce99210f9eccc9c26f842811bdaf5364126dd1ba))
+* **deps:** bump actions/upload-artifact from 7.0.1 to 7.0.2 ([#84](https://github.com/MdaaaaO/ctx-store/issues/84)) ([fffcc88](https://github.com/MdaaaaO/ctx-store/commit/fffcc885b42566899074e6f1defd35aeb1c1e412))
+* **deps:** bump pypa/gh-action-pypi-publish from 1.14.2 to 1.14.3 ([#102](https://github.com/MdaaaaO/ctx-store/issues/102)) ([4d5ce29](https://github.com/MdaaaaO/ctx-store/commit/4d5ce29aa9752378bd4637dc59e19dd53b501fee))
+* **deps:** bump anthropics/claude-code-action from 1.0.251 to 1.0.259 ([#101](https://github.com/MdaaaaO/ctx-store/issues/101)) ([38a5212](https://github.com/MdaaaaO/ctx-store/commit/38a521208610e3b4624049e09f1e09da9431554c))
+* **deps:** bump actions/setup-python from 7.0.0 to 7.1.0 ([#103](https://github.com/MdaaaaO/ctx-store/issues/103)) ([83dbd03](https://github.com/MdaaaaO/ctx-store/commit/83dbd03aecbc81cdacf2a876b37f2ada280497cb))
+* **deps:** bump anthropics/claude-code-action from 1.0.259 to 1.0.264 ([#105](https://github.com/MdaaaaO/ctx-store/issues/105)) ([9e4a531](https://github.com/MdaaaaO/ctx-store/commit/9e4a5316a5e90629c3ade9957b64b8a4db5530ea))
+* **deps:** bump astral-sh/setup-uv from 10.3.0 to 10.3.3 ([#106](https://github.com/MdaaaaO/ctx-store/issues/106)) ([60da0b1](https://github.com/MdaaaaO/ctx-store/commit/60da0b1961c2bb18be30b6b75a0a4eeccccc742f))
+* **deps:** bump anthropics/claude-code-action from 1.0.264 to 1.0.268 ([#107](https://github.com/MdaaaaO/ctx-store/issues/107)) ([8186263](https://github.com/MdaaaaO/ctx-store/commit/8186263b17dbd20595d080dada2b34f65744a247))
+* **deps:** bump anthropics/claude-code-action from 1.0.268 to 1.0.271 ([#108](https://github.com/MdaaaaO/ctx-store/issues/108)) ([a29fb0b](https://github.com/MdaaaaO/ctx-store/commit/a29fb0ba6f0b7a305d805710e80616eb8d3e30f2))
+* **deps:** bump anthropics/claude-code-action from 1.0.271 to 1.0.283 ([#110](https://github.com/MdaaaaO/ctx-store/issues/110)) ([6901ffe](https://github.com/MdaaaaO/ctx-store/commit/6901ffe967b785545d6ba00360318b5633141514))
+* **deps:** bump anthropics/claude-code-action from 1.0.283 to 1.0.290 ([#111](https://github.com/MdaaaaO/ctx-store/issues/111)) ([c688b49](https://github.com/MdaaaaO/ctx-store/commit/c688b493baa7a60c3f7650f1d9f3bfb036cf3692))
+* **deps:** bump anthropics/claude-code-action from 1.0.290 to 1.0.293 ([#112](https://github.com/MdaaaaO/ctx-store/issues/112)) ([3b862b9](https://github.com/MdaaaaO/ctx-store/commit/3b862b928830394d07cbe94f6fe29a183d56636d))
+* **deps:** bump astral-sh/setup-uv from 10.3.3 to 10.4.2 ([#113](https://github.com/MdaaaaO/ctx-store/issues/113)) ([fbdcd71](https://github.com/MdaaaaO/ctx-store/commit/fbdcd71b550dbf41bc89039e1233fecf64c6bc8a))
+* **deps:** bump anthropics/claude-code-action from 1.0.293 to 1.0.296 ([#114](https://github.com/MdaaaaO/ctx-store/issues/114)) ([2e5ad75](https://github.com/MdaaaaO/ctx-store/commit/2e5ad7533569dd0152067166147e7d4857f0a9a1))
+
 ## 0.8.0 (2026-10-15)
 
 

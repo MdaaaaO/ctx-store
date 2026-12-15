@@ -260,11 +260,13 @@ def _sweep_sessions(store, rules, config, now, report):
             continue
         actor, config.actor = config.actor, name
         try:
-            # The session doc must take its removal before its copy is written.
-            refusal = store.refusal("maintain", doc.key, lambda current: None, name)
-            if refusal:
-                raise refusal
-            writes.rename(store, {"doc": doc.key, "to": target, "now": now}, verb="maintain")
+            # The session doc must take its removal before its copy is written,
+            # under the lock the rename holds.
+            def guard(doc=doc, name=name):
+                refusal = store.refusal("maintain", doc.key, lambda current: None, name)
+                if refusal:
+                    raise refusal
+            writes.rename(store, {"doc": doc.key, "to": target, "now": now}, verb="maintain", guard=guard)
         except CtxError as failure:
             failure.doc = doc.key
             _skip(failure, report)

@@ -592,6 +592,33 @@ class SkipsABadDoc(UpkeepCase):
                          (0, "skipped: archive/sample-rollout-log — SCHEMA_VIOLATION frontmatter: schema violation\n", ""))
         self.assertEqual(self.text(EPIC), source)
 
+    def test_a_secret_in_the_moved_entries_is_skipped(self):
+        secret = "ghp_" + "a" * 36
+        self.put(self.BAD, self.valid.replace("entry 1 ", "entry 1 " + secret + " ", 1))
+        before = self.text(self.BAD)
+        line = f"skipped: {self.ARCHIVE} — SECRET_DETECTED github-token: payload looks like a secret"
+        for run in (1, 2):
+            code, out, err = self.run_ctx("maintain")
+            self.assertEqual((code, err), (0, ""), run)
+            self.assertEqual(out, line + "\n" + (self.GOOD_LINE + "\n" if run == 1 else ""), run)
+            self.assertFalse(os.path.exists(self.path(self.ARCHIVE)), run)
+            self.assertEqual(self.text(self.BAD), before, run)
+            self.assertFalse([row for row in self.audit() if row["doc"] in (self.BAD, self.ARCHIVE)], run)
+
+    def test_an_archive_owned_by_another_actor_is_skipped(self):
+        self.schema("log", {"owner": "owner", "frontmatter": {"owner": {"required": True}}, "log": {}})
+        self.put("archive/sample-rollout-log",
+                 "---\ntitle: Log of epics/sample-rollout\ntype: log\nowner: someone-else\nupdated: 2026-01-01\n---\n\n"
+                 "# Log of epics/sample-rollout\n\n- 2026-01-01 — prior entry.\n")
+        source, archive, rows = self.text(EPIC), self.text("archive/sample-rollout-log"), len(self.audit())
+        line = ("skipped: archive/sample-rollout-log — NOT_OWNER archive/sample-rollout-log: "
+                "doc is owned by another actor\n")
+        for _ in range(2):
+            self.assertEqual(self.run_ctx("maintain"), (0, line, ""))
+            self.assertEqual(self.text(EPIC), source)
+            self.assertEqual(self.text("archive/sample-rollout-log"), archive)
+            self.assertEqual(len(self.audit()), rows)
+
     def test_a_lock_timeout_still_ends_the_pass(self):
         self.put(self.BAD, self.break_doc("bad enum value")[0])
         held = os.path.join(self.store, ".lock", "store.d")
@@ -643,6 +670,35 @@ class SkipsABadSession(UpkeepCase):
             self.assertEqual(self.text("sessions/aaa-bad"), before)
             self.assertFalse(os.path.exists(self.path("sessions/archive/aaa-bad")))
             self.assertTrue(os.path.exists(self.path("sessions/archive/zzz-good")))
+
+
+    def test_the_check_runs_under_the_store_lock(self):
+        import contextlib
+        from ctxstore import backend, fs, upkeep
+        from ctxstore.config import Config
+        from ctxstore.store import Store
+        rules = self.session_rules("session")
+        rules["frontmatter"]["level"] = {"enum": ["high"]}
+        self.schema("session", rules)
+        self.put("sessions/zzz-good", "---\nsession: zzz-good\nstatus: ended\nlevel: high\nheartbeat: 2026-01-01T00:00:00Z\n---\n\n# g\n")
+        config = Config({"CTX_STORE": self.store, "CTX_ACTOR": "tester", "CTX_NO_WALK": "1"}, None)
+        store = Store(backend.open_stores(config, fs.cwd())[0], config, named=True)
+        depth, seen, locked = [0], [], store.locked
+
+        @contextlib.contextmanager
+        def spy():
+            with locked():
+                depth[0] += 1
+                try:
+                    yield
+                finally:
+                    depth[0] -= 1
+        refusal = store.refusal
+        store.locked = spy
+        store.refusal = lambda *args, **kwargs: (seen.append(depth[0]), refusal(*args, **kwargs))[1]
+        data, _ = upkeep.maintain(store, {"now": "2026-02-01T00:00:00Z"}, config)
+        self.assertIn("swept: sessions/zzz-good → sessions/archive/zzz-good", data["done"])
+        self.assertTrue(seen and all(seen), seen)
 
 
 class Git(UpkeepCase):

@@ -233,9 +233,10 @@ class Store:
             raise CtxError("STORE_READONLY", self.locator)
         return self.backend.lock()
 
-    def apply(self, verb, key, change, now=None, actor=None, check=True, versioned=True):
-        """One doc's write, under a lock the caller holds. `change` returning
-        None removes the doc."""
+    def _prepared(self, verb, key, change, actor, check, versioned):
+        """Everything `apply` decides before it writes: (key, actor, the
+        current bytes or None, the new bytes or None for a removal). Raises
+        what `apply` would raise, and touches nothing."""
         key = self.key(key)
         if self.generated(key):
             raise CtxError("GENERATED", key)
@@ -249,15 +250,32 @@ class Store:
         if text is None:
             if before is None:
                 raise CtxError("NO_SUCH_DOC", key)
+            return key, actor, before, None
+        data = text.encode("utf-8")
+        if check:
+            found = self.findings(key, data)
+            if found:
+                raise CtxError(*found[0])
+        secrets.scan(text if before is None else _added(decode(before), text))
+        return key, actor, before, data
+
+    def refusal(self, verb, key, change, actor=None, check=True, versioned=True):
+        """The CtxError `apply` would raise for this write, or None when it
+        would go through. Writes nothing: for a caller that must know one doc
+        can be rewritten before it writes another."""
+        try:
+            self._prepared(verb, key, change, actor, check, versioned)
+        except CtxError as failure:
+            return failure
+        return None
+
+    def apply(self, verb, key, change, now=None, actor=None, check=True, versioned=True):
+        """One doc's write, under a lock the caller holds. `change` returning
+        None removes the doc."""
+        key, actor, before, data = self._prepared(verb, key, change, actor, check, versioned)
+        if data is None:
             self.backend.remove(key)
-            data = None
         else:
-            data = text.encode("utf-8")
-            if check:
-                found = self.findings(key, data)
-                if found:
-                    raise CtxError(*found[0])
-            secrets.scan(text if before is None else _added(decode(before), text))
             written = self.backend.write(key, data)
             if digest(written) != digest(data):
                 raise CtxError("STORE_READONLY", key)

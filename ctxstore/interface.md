@@ -546,12 +546,25 @@ A second run changes nothing.
 2. Sessions: a session doc with `status: ended` and a heartbeat older than
    `session_days` (default 7) moves to `session_archive` (default
    `sessions/archive/{name}`), links to it rewritten; its audit rows are put
-   aside and still count.
+   aside and still count. A session doc that cannot be moved is skipped.
 3. Catalog: when `catalog` names a generated doc, it is rewritten as a table
    of every doc (key, title, type, status, updated), only if it changed.
 4. With `CTX_GIT=1` on a store inside a git work tree: one commit of the
    store's changes, author and committer the actor, unless ctx committed
    less than `git_debounce` seconds ago (default 300).
+
+A doc `maintain` cannot rewrite is skipped, not fatal: it is named in a line
+`skipped: <doc> — <code> <reason>` (also in `done` with `--json`) and the pass
+goes on with the other docs. Before a log tail is moved, the source doc is
+checked to take its rewrite; the archive is written only after that, so a
+skipped doc leaves nothing in its archive, and once repaired it rotates
+normally. When the archive doc is the one that is invalid, the line names the
+archive doc and the source stays whole. Only the codes `SCHEMA_VIOLATION`
+(no frontmatter, a field, a section or a log line that fails its type),
+`MIGRATION_PENDING`, `NOT_OWNER` and `SECRET_DETECTED` are skipped; a fault of
+the store (`LOCK_TIMEOUT`, `STORE_READONLY`, `STORE_NOT_NAMED`, a bad
+`maintain` setting) still ends the pass. A run whose only lines are skips
+prints no `ok: nothing to do`, and exits 0.
 
 Exit codes as for `log`.
 

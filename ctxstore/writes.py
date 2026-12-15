@@ -166,7 +166,9 @@ def _relink(text, source, old, fresh, names, moved_to=None):
 
 
 
-def rename(store, params, verb="rename"):
+def rename(store, params, verb="rename", guard=None):
+    """`guard`, when given, runs under the lock once the doc is known to exist,
+    before anything is written; what it raises ends the rename."""
     old, fresh = _key(store, params["doc"]), _key(store, params["to"])
     now, _ = _clock(params.get("now"))
     if old == fresh:
@@ -178,6 +180,8 @@ def rename(store, params, verb="rename"):
             raise CtxError("NO_SUCH_DOC", old)
         if store.has(fresh):
             raise CtxError("DOC_EXISTS", fresh)
+        if guard:
+            guard()
         linking, names = inbound(store, old), _names(store, old)
         moved = _relink(decode(store.read(old)), old, old, fresh, names, moved_to=fresh)
         store.apply(verb, fresh, lambda current: moved, now)
